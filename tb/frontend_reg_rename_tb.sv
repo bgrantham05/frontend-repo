@@ -6,9 +6,11 @@ module frontend_reg_rename_tb;
     always #5 clk = !clk;
 
     logic rst_n = 0, reclaim = 0;
+    logic resolve_valid = 0, mispredict = 0;
     lane_count_t decoded_count = 0, admission = 2, accept = 0, offered;
     decoded_uop_t lane0, lane1;
     rob_tag_t tail_tag = rob_tag_t'(15);
+    rob_tag_t head_tag = '0, resolved_tag = '0;
     renamed_bundle_t bundle;
     phys_reg_t old0, old1, returned_pdst;
     free_count_t free_count;
@@ -18,6 +20,8 @@ module frontend_reg_rename_tb;
         .decoded_lane0_i(lane0), .decoded_lane1_i(lane1),
         .admission_count_i(admission), .rob_tail_tag_i(tail_tag),
         .older_branch_pending_i(1'b0), .dispatch_accept_count_i(accept),
+        .rob_head_tag_i(head_tag), .branch_resolve_valid_i(resolve_valid),
+        .branch_mispredict_i(mispredict), .branch_result_tag_i(resolved_tag),
         .dispatch_count_o(offered), .dispatch_bundle_o(bundle),
         .old_pdst_lane0_o(old0), .old_pdst_lane1_o(old1),
         .reclaim_valid_i(reclaim), .reclaim_pdst_i(returned_pdst), .free_count_o(free_count)
@@ -106,6 +110,46 @@ module frontend_reg_rename_tb;
         #1;
         if (offered !== 0)
             $fatal(1, "External admission limit must suppress dispatch");
+
+        // A branch and its younger lane write the same architectural register.
+        // Recovery must keep the branch's link register and the older live mapping.
+        rst_n = 0;
+        @(negedge clk);
+        rst_n = 1;
+        admission = 2;
+        decoded_count = 1;
+        head_tag = rob_tag_t'(14);
+        tail_tag = head_tag;
+        lane0 = writing(5, 0, 0); // older x5 -> p32
+        #1;
+        advance(1);
+        tail_tag = rob_tag_t'(15);
+        decoded_count = 2;
+        lane0 = writing(1, 0, 0); // branch link x1 -> p33
+        lane0.branch_op = BR_JAL;
+        lane1 = writing(1, 0, 0); // wrong-path x1 -> p34 across tag wrap
+        #1;
+        advance(2);
+
+        resolved_tag = tail_tag;
+        resolve_valid = 1;
+        mispredict = 1;
+        advance(0);
+        resolve_valid = 0;
+        mispredict = 0;
+        tail_tag = rob_tag_t'(16);
+        decoded_count = 1;
+        lane0 = writing(0, 1, 5);
+        #1;
+        if (offered !== 0 || free_count !== 29)
+            $fatal(1, "Dispatch must wait for squash reclamation");
+        advance(0, 1, 5); // allow concurrent retirement of the older x5 write
+        if (offered !== 0 || free_count !== 30)
+            $fatal(1, "Retirement reclaim must be retained during recovery");
+        advance(0);
+        if (offered !== 1 || free_count !== 31 ||
+            bundle.lane0.psrc1 !== 33 || bundle.lane0.psrc2 !== 32)
+            $fatal(1, "Recovery must keep the branch link and older x5 mapping");
         $display("frontend_reg_rename_tb passed");
         $finish;
     end

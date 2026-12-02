@@ -29,6 +29,8 @@ module frontend (
     decoded_uop_t decoded0, decoded1;
     renamed_bundle_t offered_bundle;
 
+    // The external ROB, backend, and LSU must squash younger work on this event
+    // before rename can reuse the physical destinations it reclaims.
     assign redirect = backend.branch_resolve_valid && backend.branch_mispredict;
     assign backend.dispatch_count = offered_count;
     assign backend.dispatch_bundle = offered_bundle;
@@ -78,6 +80,10 @@ module frontend (
         .admission_count_i(rob_admission_count_i), .rob_tail_tag_i(rob_tail_tag_i),
         .older_branch_pending_i(older_branch_pending_i),
         .dispatch_accept_count_i(accepted_count),
+        .rob_head_tag_i(rob_head_tag_i),
+        .branch_resolve_valid_i(backend.branch_resolve_valid),
+        .branch_mispredict_i(backend.branch_mispredict),
+        .branch_result_tag_i(backend.branch_result_tag),
         .dispatch_count_o(offered_count), .dispatch_bundle_o(offered_bundle),
         .old_pdst_lane0_o(old_pdst_lane0_o), .old_pdst_lane1_o(old_pdst_lane1_o),
         .reclaim_valid_i(reclaim_valid_i), .reclaim_pdst_i(reclaim_pdst_i), .free_count_o()
