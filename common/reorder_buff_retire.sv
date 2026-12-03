@@ -51,7 +51,7 @@ module frontend_rob
 
     rob_entry_t entries_q [0:ROB_ENTRY_COUNT-1];
 
-    // tags and wraping
+    // tags and wrapping
     rob_tag_t head_tag_q, tail_tag_q;
     logic [ROB_INDEX_W:0] count_q; // 0..16
 
