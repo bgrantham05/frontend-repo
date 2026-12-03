@@ -82,7 +82,7 @@ module frontend_rob
     assign reclaim_pdst_o  = head_entry.old_pdst;
 
     // backpressure stuff
-    logic [ROB_INDEX_W:0] free_slots_effective;
+    logic [ROB_INDEX_W:0] free_slots_effective; // Calculates free slots available for allocation, accounting for for instructions retiring this cycle
 
     assign rob_tail_tag_o = tail_tag_q;
 
