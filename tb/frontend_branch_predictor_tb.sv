@@ -95,7 +95,7 @@ module frontend_branch_predictor_tb;
         #1;
         if (hit !== 2'b10)
             $fatal(1, "Second lookup lane must see the replacement entry");
-        $display("frontend_branch_predictor_tb passed");
+        $display("PASS: frontend_branch_predictor_tb");
         $finish;
     end
 endmodule

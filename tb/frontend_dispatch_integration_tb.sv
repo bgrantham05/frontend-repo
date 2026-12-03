@@ -74,7 +74,7 @@ module frontend_dispatch_integration_tb;
             $fatal(1, "Store did not see the accepted load's rename mapping");
         @(negedge clk);
         check(2, 0, MEM_NONE, 12);
-        $display("frontend_dispatch_integration_tb passed");
+        $display("PASS: frontend_dispatch_integration_tb");
         $finish;
     end
 endmodule

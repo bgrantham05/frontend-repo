@@ -57,7 +57,7 @@ module frontend_memory_dispatch_tb;
         branch_resolve = 1;
         check(0, 0, '0);
 
-        $display("frontend_memory_dispatch_tb passed");
+        $display("PASS: frontend_memory_dispatch_tb");
         $finish;
     end
 endmodule

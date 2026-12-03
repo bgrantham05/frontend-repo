@@ -150,7 +150,7 @@ module frontend_reg_rename_tb;
         if (offered !== 1 || free_count !== 31 ||
             bundle.lane0.psrc1 !== 33 || bundle.lane0.psrc2 !== 32)
             $fatal(1, "Recovery must keep the branch link and older x5 mapping");
-        $display("frontend_reg_rename_tb passed");
+        $display("PASS: frontend_reg_rename_tb");
         $finish;
     end
 endmodule
