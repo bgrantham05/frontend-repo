@@ -11,14 +11,14 @@ module frontend_rob
     output rob_tag_t         rob_tail_tag_o,       // next tag to assign to lane 0
     output lane_count_t      rob_admission_count_o,// 0, 1, or 2 free slots available
     input  lane_count_t      alloc_count_i,        // accepted lanes (0, 1, or 2)
-    input  renamed_bundle_t  alloc_bundle_i,
-    input  phys_reg_t        alloc_old_pdst_lane0_i,
+    input  renamed_bundle_t  alloc_bundle_i,       // instructions to allocate
+    input  phys_reg_t        alloc_old_pdst_lane0_i, // old physical dests
     input  phys_reg_t        alloc_old_pdst_lane1_i,
 
     // completion and writeback (from LSU) 
-    input  logic [NUM_WB_PORTS-1:0]              wb_valid_i,
+    input  logic [NUM_WB_PORTS-1:0]              wb_valid_i, // completion valid
     input  execution_result_t [NUM_WB_PORTS-1:0] wb_result_i,
-    input  logic [NUM_WB_PORTS-1:0]              wb_exception_i,
+    input  logic [NUM_WB_PORTS-1:0]              wb_exception_i, // exception such as a fault encountered during load/store
 
     // recovery and branch mispredict
     input  logic             recover_branch_i,
@@ -33,7 +33,7 @@ module frontend_rob
     output logic             retire_exception_o,
 
     // rename
-    output logic             reclaim_valid_o,
+    output logic             reclaim_valid_o, // For physical register reclamation
     output phys_reg_t        reclaim_pdst_o
 );
 
@@ -52,12 +52,12 @@ module frontend_rob
     rob_entry_t entries_q [0:ROB_ENTRY_COUNT-1];
 
     // tags and wrapping
-    rob_tag_t head_tag_q, tail_tag_q;
-    logic [ROB_INDEX_W:0] count_q; // 0..16
+    rob_tag_t head_tag_q, tail_tag_q; // head and tail tags of the ROB
+    logic [ROB_INDEX_W:0] count_q; // 0..16, valid entries count
 
     // retirement and allocation
     rob_entry_t head_entry;
-    logic       retire_fire;
+    logic       retire_fire; // retirement occurs for head entry this cycle
 
     assign head_entry = entries_q[head_tag_q.index];
 
