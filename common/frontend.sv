@@ -17,12 +17,13 @@ module frontend (
     output rv32_ooo_pkg::lane_count_t rob_allocate_count_o,
     output rv32_ooo_pkg::renamed_bundle_t rob_allocate_bundle_o,
     output rv32_ooo_pkg::phys_reg_t old_pdst_lane0_o,
-    output rv32_ooo_pkg::phys_reg_t old_pdst_lane1_o
+    output rv32_ooo_pkg::phys_reg_t old_pdst_lane1_o,
+    input logic branch_pending_i
 );
     import rv32_ooo_pkg::*;
     import frontend_local_pkg::*;
 
-    logic redirect, fetch_ready, fetch_valid0, fetch_valid1;
+    logic branch_resolve, redirect, fetch_ready, fetch_valid0, fetch_valid1;
     logic [31:0] fetch_pc0, fetch_pc1;
     lane_count_t queued_count, offered_count, accepted_count;
     fetch_slot_t fetched0, fetched1, queued0, queued1;
@@ -31,7 +32,8 @@ module frontend (
 
     // The external ROB, backend, and LSU must squash younger work on this event
     // before rename can reuse the physical destinations it reclaims.
-    assign redirect = backend.branch_resolve_valid && backend.branch_mispredict;
+    assign branch_resolve = backend.branch_resolve_valid && branch_pending_i;
+    assign redirect = branch_resolve && backend.branch_mispredict;
     assign backend.dispatch_count = offered_count;
     assign backend.dispatch_bundle = offered_bundle;
     assign backend.dispatch_accept_count = accepted_count;
@@ -81,7 +83,7 @@ module frontend (
         .older_branch_pending_i(older_branch_pending_i),
         .dispatch_accept_count_i(accepted_count),
         .rob_head_tag_i(rob_head_tag_i),
-        .branch_resolve_valid_i(backend.branch_resolve_valid),
+        .branch_resolve_valid_i(branch_resolve),
         .branch_mispredict_i(backend.branch_mispredict),
         .branch_result_tag_i(backend.branch_result_tag),
         .dispatch_count_o(offered_count), .dispatch_bundle_o(offered_bundle),

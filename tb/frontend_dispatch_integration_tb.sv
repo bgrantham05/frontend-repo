@@ -16,6 +16,7 @@ module frontend_dispatch_integration_tb;
         .clk_i(clk), .rst_ni(rst_n), .imem(imem), .backend(backend), .memory(memory),
         .rob_admission_count_i(2'd2), .rob_tail_tag_i(tail), .rob_head_tag_i('0),
         .older_branch_pending_i(1'b0), .retire_valid_i(1'b0), .retire_tag_i('0),
+        .branch_pending_i(1'b1),
         .reclaim_valid_i(1'b0), .reclaim_pdst_i('0),
         .rob_allocate_count_o(allocated), .rob_allocate_bundle_o(allocation),
         .old_pdst_lane0_o(), .old_pdst_lane1_o()

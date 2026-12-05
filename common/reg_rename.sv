@@ -1,4 +1,3 @@
-// rename up to two instructions and save changes only for accepted lanes
 module frontend_reg_rename (
     input logic clk_i,
     input logic rst_ni,
@@ -7,7 +6,7 @@ module frontend_reg_rename (
     input rv32_ooo_pkg::decoded_uop_t decoded_lane0_i,
     input rv32_ooo_pkg::decoded_uop_t decoded_lane1_i,
 
-    // limit how many lanes can go out based on ROB space, checkpoints, and recovery
+    // ROB admission and branch resolution
     input rv32_ooo_pkg::lane_count_t admission_count_i,
     input rv32_ooo_pkg::rob_tag_t rob_tail_tag_i,
     input logic older_branch_pending_i,
@@ -22,7 +21,7 @@ module frontend_reg_rename (
     output rv32_ooo_pkg::phys_reg_t old_pdst_lane0_o,
     output rv32_ooo_pkg::phys_reg_t old_pdst_lane1_o,
 
-    // return the old physical register when its replacement retires
+    // Retirement returns the previous physical mapping.
     input logic reclaim_valid_i,
     input rv32_ooo_pkg::phys_reg_t reclaim_pdst_i,
     output rv32_ooo_pkg::free_count_t free_count_o
@@ -32,12 +31,10 @@ module frontend_reg_rename (
     localparam int FREE_DEPTH = PHYS_REG_COUNT - ARCH_REG_COUNT;
     typedef logic [$clog2(FREE_DEPTH)-1:0] free_ptr_t;
 
-    // the RAT holds the latest physical register for each architectural register
     phys_reg_t rat_q [0:ARCH_REG_COUNT-1];
-    // take free registers from the head, return them at the tail
     phys_reg_t free_q [0:FREE_DEPTH-1];
-    free_ptr_t head_q, tail_q; // where to take and return registers
-    free_count_t free_count_q; // registers available right now
+    free_ptr_t head_q, tail_q;
+    free_count_t free_count_q;
     lane_count_t accepted_count, allocation_count;
 
     localparam int CHECKPOINT_DEPTH = 4;
@@ -48,6 +45,8 @@ module frontend_reg_rename (
     logic [PHYS_REG_COUNT-1:0] squash_pending_q, lane0_pdst_mask, lane1_pdst_mask;
     int checkpoint_lane0, checkpoint_lane1, resolved_checkpoint;
     logic lane0_branch, lane1_branch, restore_checkpoint;
+    logic lane0_writes, lane1_writes, unresolved_branch, can_dispatch;
+    logic allocate_lane0, allocate_lane1;
     phys_reg_t squashed_pdst;
     logic return_squashed;
 
@@ -55,15 +54,19 @@ module frontend_reg_rename (
         return uop.writes_rd && uop.rd != 0 && !uop.illegal && !uop.fetch_error;
     endfunction
 
-    // let lane 1 see lane 0's new mapping when they use the same register
+    // Forward lane 0's new mapping to lane 1 within the bundle.
     function automatic phys_reg_t lane1_mapping(input arch_reg_t reg_id);
         if (dispatch_bundle_o.lane0.has_destination && reg_id == decoded_lane0_i.rd)
             return dispatch_bundle_o.lane0.pdst;
-        return rat_q[reg_id]; // use the saved mapping if lane 0 didn't change it
+        return rat_q[reg_id];
     endfunction
 
     assign lane0_branch = is_control_flow(decoded_lane0_i);
     assign lane1_branch = is_control_flow(decoded_lane1_i);
+    assign lane0_writes = has_destination(decoded_lane0_i);
+    assign lane1_writes = has_destination(decoded_lane1_i);
+    assign unresolved_branch = older_branch_pending_i || (|checkpoint_valid_q);
+    assign can_dispatch = rst_ni && !branch_resolve_valid_i && squash_pending_q == '0;
     assign restore_checkpoint = branch_resolve_valid_i && branch_mispredict_i &&
                                 resolved_checkpoint >= 0;
     assign return_squashed = !reclaim_valid_i && squash_pending_q != '0;
@@ -86,9 +89,9 @@ module frontend_reg_rename (
     always_comb begin
         lane0_pdst_mask = '0;
         lane1_pdst_mask = '0;
-        if (accepted_count >= 1 && dispatch_bundle_o.lane0.has_destination)
+        if (allocate_lane0)
             lane0_pdst_mask[dispatch_bundle_o.lane0.pdst] = 1'b1;
-        if (accepted_count >= 2 && dispatch_bundle_o.lane1.has_destination)
+        if (allocate_lane1)
             lane1_pdst_mask[dispatch_bundle_o.lane1.pdst] = 1'b1;
         squashed_pdst = '0;
         for (int i = PHYS_REG_COUNT - 1; i > 0; i--)
@@ -99,66 +102,61 @@ module frontend_reg_rename (
     assign accepted_count = dispatch_accept_count_i <= dispatch_count_o
                           ? dispatch_accept_count_i : dispatch_count_o;
 
-    // offer as many lanes as we have room for before the backend decides how many to take
+    // Offer the oldest prefix that fits; only accepted lanes update state.
     always_comb begin
-        dispatch_count_o = 0; // offer nothing until a lane fits
+        dispatch_count_o = 0;
         dispatch_bundle_o = '0;
         old_pdst_lane0_o = '0;
         old_pdst_lane1_o = '0;
 
-        if (rst_ni && !branch_resolve_valid_i && squash_pending_q == '0 &&
+        if (can_dispatch &&
             decoded_count_i >= 1 && admission_count_i >= 1 &&
             (!lane0_branch || checkpoint_lane0 >= 0) &&
-            (!has_destination(decoded_lane0_i) || free_count_q >= 1)) begin
-            dispatch_count_o = 1; // the older instruction fits
+            (!lane0_writes || free_count_q != 0)) begin
+            dispatch_count_o = 1;
             dispatch_bundle_o.lane0.decoded = decoded_lane0_i;
             dispatch_bundle_o.lane0.rob_tag = rob_tail_tag_i;
             dispatch_bundle_o.lane0.psrc1 = decoded_lane0_i.uses_rs1 ? rat_q[decoded_lane0_i.rs1] : '0;
             dispatch_bundle_o.lane0.psrc2 = decoded_lane0_i.uses_rs2 ? rat_q[decoded_lane0_i.rs2] : '0;
-            dispatch_bundle_o.lane0.under_unresolved_branch =
-                older_branch_pending_i || (|checkpoint_valid_q);
-            dispatch_bundle_o.lane0.has_destination = has_destination(decoded_lane0_i);
-            if (dispatch_bundle_o.lane0.has_destination) begin
-                dispatch_bundle_o.lane0.pdst = free_q[head_q]; // use the first free register
-                old_pdst_lane0_o = rat_q[decoded_lane0_i.rd]; // save the old register to free at retirement
+            dispatch_bundle_o.lane0.under_unresolved_branch = unresolved_branch;
+            dispatch_bundle_o.lane0.has_destination = lane0_writes;
+            if (lane0_writes) begin
+                dispatch_bundle_o.lane0.pdst = free_q[head_q];
+                old_pdst_lane0_o = rat_q[decoded_lane0_i.rd];
             end
 
             if (decoded_count_i >= 2 && admission_count_i >= 2 &&
                 (!lane1_branch || checkpoint_lane1 >= 0) &&
-                (!has_destination(decoded_lane1_i) ||
-                 free_count_q > free_count_t'(dispatch_bundle_o.lane0.has_destination))) begin
-                dispatch_count_o = 2; // the younger instruction fits too
+                (!lane1_writes || free_count_q > free_count_t'(lane0_writes))) begin
+                dispatch_count_o = 2;
                 dispatch_bundle_o.lane1.decoded = decoded_lane1_i;
                 dispatch_bundle_o.lane1.rob_tag = increment_rob_tag(rob_tail_tag_i, 2'd1);
                 dispatch_bundle_o.lane1.psrc1 = decoded_lane1_i.uses_rs1
                                              ? lane1_mapping(decoded_lane1_i.rs1) : '0;
                 dispatch_bundle_o.lane1.psrc2 = decoded_lane1_i.uses_rs2
                                              ? lane1_mapping(decoded_lane1_i.rs2) : '0;
-                dispatch_bundle_o.lane1.under_unresolved_branch =
-                    older_branch_pending_i || (|checkpoint_valid_q) || lane0_branch;
-                dispatch_bundle_o.lane1.has_destination = has_destination(decoded_lane1_i);
-                if (dispatch_bundle_o.lane1.has_destination) begin
-                    dispatch_bundle_o.lane1.pdst =
-                        free_q[head_q + free_ptr_t'(dispatch_bundle_o.lane0.has_destination)];
-                    old_pdst_lane1_o = lane1_mapping(decoded_lane1_i.rd); // lane 0 may have just replaced this mapping
+                dispatch_bundle_o.lane1.under_unresolved_branch = unresolved_branch || lane0_branch;
+                dispatch_bundle_o.lane1.has_destination = lane1_writes;
+                if (lane1_writes) begin
+                    dispatch_bundle_o.lane1.pdst = free_q[head_q + free_ptr_t'(lane0_writes)];
+                    old_pdst_lane1_o = lane1_mapping(decoded_lane1_i.rd);
                 end
             end
         end
     end
 
-    // only accepted lanes with a destination use a free register
-    assign allocation_count =
-        lane_count_t'(accepted_count >= 1 && dispatch_bundle_o.lane0.has_destination) +
-        lane_count_t'(accepted_count >= 2 && dispatch_bundle_o.lane1.has_destination);
+    assign allocate_lane0 = accepted_count >= 1 && lane0_writes;
+    assign allocate_lane1 = accepted_count >= 2 && lane1_writes;
+    assign allocation_count = lane_count_t'(allocate_lane0) + lane_count_t'(allocate_lane1);
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
             checkpoint_valid_q <= '0;
             squash_pending_q <= '0;
             for (int i = 0; i < ARCH_REG_COUNT; i++)
-                rat_q[i] <= phys_reg_t'(i); // start with x0 to p0, x1 to p1, and so on
+                rat_q[i] <= phys_reg_t'(i);
             for (int i = 0; i < FREE_DEPTH; i++)
-                free_q[i] <= phys_reg_t'(ARCH_REG_COUNT + i); // start with p32 through p63 free
+                free_q[i] <= phys_reg_t'(ARCH_REG_COUNT + i);
             head_q <= '0;
             tail_q <= '0;
             free_count_q <= free_count_t'(FREE_DEPTH);
@@ -168,9 +166,9 @@ module frontend_reg_rename (
                     rat_q[i] <= checkpoint_rat_q[resolved_checkpoint][i];
             end else begin
                 // If both lanes write the same register, keep the younger mapping.
-                if (accepted_count >= 1 && dispatch_bundle_o.lane0.has_destination)
+                if (allocate_lane0)
                     rat_q[decoded_lane0_i.rd] <= dispatch_bundle_o.lane0.pdst;
-                if (accepted_count >= 2 && dispatch_bundle_o.lane1.has_destination)
+                if (allocate_lane1)
                     rat_q[decoded_lane1_i.rd] <= dispatch_bundle_o.lane1.pdst;
             end
 
@@ -209,7 +207,6 @@ module frontend_reg_rename (
                         ? dispatch_bundle_o.lane1.pdst : lane1_mapping(arch_reg_t'(i));
             end
 
-            // take new registers and return one old register on the same edge
             head_q <= head_q + free_ptr_t'(allocation_count);
             if (reclaim_valid_i || return_squashed) begin
                 free_q[tail_q] <= reclaim_valid_i ? reclaim_pdst_i : squashed_pdst;

@@ -1,4 +1,3 @@
-// hold up to four instructions in order, even when the next stage stalls
 module frontend_ready_buffer (
     input logic clk_i,
     input logic rst_ni,
@@ -14,61 +13,66 @@ module frontend_ready_buffer (
 );
     import rv32_ooo_pkg::*;
     import frontend_local_pkg::*;
-    // slot 0 holds the oldest instruction, count_q tells us how many are valid
-    fetch_slot_t slots_q [0:3], slots_d [0:3];
-    logic [2:0] count_q, count_d; // how many are stored now and after the edge
-    int unsigned pop_count, push_count, remaining;
+
+    localparam int DEPTH = 4;
+    localparam int FETCH_WIDTH = 2;
+    typedef logic [$clog2(DEPTH + 1)-1:0] count_t;
+
+    // Slot zero is the oldest instruction.
+    fetch_slot_t slots_q [DEPTH], slots_d [DEPTH];
+    count_t count_q, count_d;
+    int unsigned pop_count, push_count, remaining_count;
 
     always_comb begin
-        output_count_o = '0; // offer nothing by default
+        output_count_o = '0;
         output_lane0_o = '0;
         output_lane1_o = '0;
         if (rst_ni && !flush_i) begin
-            output_count_o = (count_q >= 2) ? 2'd2 : lane_count_t'(count_q);
-            if (count_q != 0) output_lane0_o = slots_q[0]; // send the oldest first
-            if (count_q >= 2) output_lane1_o = slots_q[1]; // send the next one if present
+            output_count_o = count_q >= count_t'(FETCH_WIDTH) ? lane_count_t'(FETCH_WIDTH)
+                                                    : lane_count_t'(count_q);
+            if (count_q != 0) output_lane0_o = slots_q[0];
+            if (count_q >= 2) output_lane1_o = slots_q[1];
         end
     end
 
     always_comb begin
-        // remove only the oldest instructions the next stage accepted
         pop_count = int'(output_accept_count_i);
         if (pop_count > int'(output_count_o)) pop_count = int'(output_count_o);
-        remaining = int'(count_q) - pop_count; // leave unaccepted instructions in place for now
-        // check for two free slots after removing accepted instructions
-        input_ready_o = rst_ni && !flush_i && (remaining <= 2);
-        push_count = 0; // take nothing unless there is room
-        if (input_ready_o && input_count_i <= 2)
+        remaining_count = int'(count_q) - pop_count;
+
+        // Reserve room for a full fetch pair after this cycle's dequeue.
+        input_ready_o = rst_ni && !flush_i && remaining_count <= DEPTH - FETCH_WIDTH;
+        push_count = 0;
+        if (input_ready_o && int'(input_count_i) <= FETCH_WIDTH)
             push_count = int'(input_count_i);
 
-        // shift the remaining instructions forward, then add new ones at the end
-        for (int i = 0; i < 4; i++) begin
-            slots_d[i] = '0;
-            if (i < remaining) slots_d[i] = slots_q[i + pop_count]; // move older survivors to the front
+        slots_d = '{default: '0};
+        for (int i = 0; i < DEPTH; i++) begin
+            if (i < remaining_count) slots_d[i] = slots_q[i + pop_count];
         end
-        if (push_count >= 1) slots_d[remaining] = input_lane0_i;
-        if (push_count == 2) slots_d[remaining + 1] = input_lane1_i;
-        count_d = 3'(remaining + push_count); // count the instructions for next cycle
+        if (push_count >= 1) slots_d[remaining_count] = input_lane0_i;
+        if (push_count == 2) slots_d[remaining_count + 1] = input_lane1_i;
+        count_d = count_t'(remaining_count + push_count);
     end
-    // clear the queue on reset or flush before moving any instructions
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
             count_q <= '0;
-            for (int i = 0; i < 4; i++) slots_q[i] <= '0;
-        end else if (flush_i) begin // discard the wrong-path instructions
+            slots_q <= '{default: '0};
+        end else if (flush_i) begin
             count_q <= '0;
-            for (int i = 0; i < 4; i++) slots_q[i] <= '0;
+            slots_q <= '{default: '0};
         end else begin
-            count_q <= count_d; // save the updated queue size
-            for (int i = 0; i < 4; i++) slots_q[i] <= slots_d[i];
+            count_q <= count_d;
+            slots_q <= slots_d;
         end
     end
-    // check that the counts stay in range
+
 `ifdef ENABLE_PROTOCOL_ASSERTIONS
     always_ff @(posedge clk_i) if (rst_ni && !flush_i) begin
-        assert (input_count_i <= 2);
+        assert (int'(input_count_i) <= FETCH_WIDTH);
         assert (output_accept_count_i <= output_count_o);
-        assert (count_q <= 4);
+        assert (count_q <= count_t'(DEPTH));
     end
 `endif
 endmodule

@@ -1,4 +1,3 @@
-// turn one instruction into controls and keep its fetch info
 module frontend_decode (
     input logic [31:0] instruction_i,
     input logic [31:0] pc_i,
@@ -7,17 +6,29 @@ module frontend_decode (
     output rv32_ooo_pkg::decoded_uop_t decoded_o
 );
     import rv32_ooo_pkg::*;
+
+    localparam logic [6:0] OP_BRANCH = 7'b1100011;
+    localparam logic [6:0] OP_JALR   = 7'b1100111;
+    localparam logic [6:0] OP_JAL    = 7'b1101111;
+    localparam logic [6:0] OP_SYSTEM = 7'b1110011;
+    localparam logic [6:0] OP_REG    = 7'b0110011;
+    localparam logic [6:0] OP_IMM    = 7'b0010011;
+    localparam logic [6:0] OP_LOAD   = 7'b0000011;
+    localparam logic [6:0] OP_STORE  = 7'b0100011;
+    localparam logic [6:0] OP_LUI    = 7'b0110111;
+    localparam logic [6:0] OP_AUIPC  = 7'b0010111;
+
     logic [6:0] opcode, funct7;
     logic [2:0] funct3;
+    logic [31:0] i_immediate;
     logic legal;
-    // use the opcode to find the group, then funct3 and funct7 for the operation
     assign opcode = instruction_i[6:0];
     assign funct3 = instruction_i[14:12];
     assign funct7 = instruction_i[31:25];
+    assign i_immediate = {{20{instruction_i[31]}}, instruction_i[31:20]};
 
-    // start with defaults, then fill in what this instruction needs
     always_comb begin
-        decoded_o = '0; // clear fields before filling them in
+        decoded_o = '0;
         decoded_o.pc = pc_i;
         decoded_o.instruction = instruction_i;
         decoded_o.predicted_next_pc = predicted_next_pc_i;
@@ -33,14 +44,14 @@ module frontend_decode (
         decoded_o.mem_cmd = MEM_NONE;
         decoded_o.mem_size = MEM_BYTE;
         decoded_o.csr_cmd = CSR_NONE;
-        legal = 1'b1; // assume valid until a check fails
+        legal = 1'b1;
 
-        case (opcode) // choose the instruction family
+        case (opcode)
             // ALU operations with a register or an immediate
-            7'b0110011, 7'b0010011: begin
+            OP_REG, OP_IMM: begin
                 decoded_o.uop_class = UOP_ALU;
                 decoded_o.uses_rs1 = 1'b1;
-                decoded_o.uses_rs2 = (opcode == 7'b0110011);
+                decoded_o.uses_rs2 = (opcode == OP_REG);
                 decoded_o.writes_rd = 1'b1;
                 decoded_o.operand_a_sel = OPA_RS1;
                 decoded_o.operand_b_sel = decoded_o.uses_rs2 ? OPB_RS2 : OPB_IMM;
@@ -74,21 +85,20 @@ module frontend_decode (
                     if (funct3 == 3'b001 || funct3 == 3'b101)
                         decoded_o.immediate = {27'b0, instruction_i[24:20]};
                     else
-                        decoded_o.immediate = {{20{instruction_i[31]}}, instruction_i[31:20]};
+                        decoded_o.immediate = i_immediate;
                 end
             end
             // add the offset to rs1 for the memory address
-            7'b0000011, 7'b0100011: begin
+            OP_LOAD, OP_STORE: begin
                 decoded_o.uses_rs1 = 1'b1;
                 decoded_o.operand_a_sel = OPA_RS1;
                 decoded_o.operand_b_sel = OPB_IMM;
-                if (opcode == 7'b0000011) begin
+                if (opcode == OP_LOAD) begin
                     decoded_o.uop_class = UOP_LOAD;
                     decoded_o.mem_cmd = MEM_LOAD;
                     decoded_o.writes_rd = 1'b1;
-                    decoded_o.immediate = {{20{instruction_i[31]}}, instruction_i[31:20]};
-                    decoded_o.load_unsigned = funct3[2]; // choose how to fill the upper bits
-                    // pick the load size and whether to sign extend, the LSU checks alignment
+                    decoded_o.immediate = i_immediate;
+                    decoded_o.load_unsigned = funct3[2];
                     case (funct3)
                         3'b000, 3'b100: decoded_o.mem_size = MEM_BYTE;
                         3'b001, 3'b101: decoded_o.mem_size = MEM_HALF;
@@ -110,7 +120,7 @@ module frontend_decode (
                 end
             end
             // compare rs1 and rs2, add the offset to the PC if taken
-            7'b1100011: begin
+            OP_BRANCH: begin
                 decoded_o.uop_class = UOP_BRANCH;
                 decoded_o.uses_rs1 = 1'b1;
                 decoded_o.uses_rs2 = 1'b1;
@@ -129,38 +139,36 @@ module frontend_decode (
                 endcase
             end
             // use PC + 4 for the link value
-            7'b1101111, 7'b1100111: begin
+            OP_JAL, OP_JALR: begin
                 decoded_o.uop_class = UOP_JUMP;
                 decoded_o.writes_rd = 1'b1;
                 decoded_o.operand_a_sel = OPA_PC;
-                decoded_o.operand_b_sel = OPB_FOUR; // add four to the PC for the return address
-                // get the jump offset from the instruction
-                if (opcode == 7'b1101111) begin
+                decoded_o.operand_b_sel = OPB_FOUR;
+                if (opcode == OP_JAL) begin
                     decoded_o.branch_op = BR_JAL;
                     decoded_o.immediate = {{11{instruction_i[31]}}, instruction_i[31],
                         instruction_i[19:12], instruction_i[20], instruction_i[30:21], 1'b0};
                 end else begin
-                    // use rs1 as the jump base
-                    decoded_o.branch_op = BR_JALR; // jump using an address in a register
+                    decoded_o.branch_op = BR_JALR;
                     decoded_o.uses_rs1 = 1'b1;
-                    decoded_o.immediate = {{20{instruction_i[31]}}, instruction_i[31:20]};
+                    decoded_o.immediate = i_immediate;
                     if (funct3 != 0) legal = 1'b0;
                 end
             end
             // LUI starts at zero, AUIPC starts at the PC
-            7'b0110111, 7'b0010111: begin
+            OP_LUI, OP_AUIPC: begin
                 decoded_o.uop_class = UOP_ALU;
                 decoded_o.writes_rd = 1'b1;
-                decoded_o.operand_a_sel = (opcode == 7'b0010111) ? OPA_PC : OPA_ZERO;
+                decoded_o.operand_a_sel = (opcode == OP_AUIPC) ? OPA_PC : OPA_ZERO;
                 decoded_o.operand_b_sel = OPB_IMM;
                 decoded_o.immediate = {instruction_i[31:12], 12'b0};
             end
             // get the CSR source from rs1 or the five-bit immediate
-            7'b1110011: begin
+            OP_SYSTEM: begin
                 decoded_o.uop_class = UOP_CSR;
                 decoded_o.writes_rd = 1'b1;
                 decoded_o.csr_address = instruction_i[31:20];
-                decoded_o.csr_uses_immediate = funct3[2]; // choose a small constant or a register
+                decoded_o.csr_uses_immediate = funct3[2];
                 decoded_o.csr_immediate = instruction_i[19:15];
                 decoded_o.uses_rs1 = !funct3[2];
                 case (funct3)
@@ -173,10 +181,9 @@ module frontend_decode (
             default: legal = 1'b0;
         endcase
 
-        // keep the error flags and turn off writes and other side effects
-        decoded_o.illegal = !legal; // flag an unsupported encoding
+        decoded_o.illegal = !legal;
         decoded_o.writes_rd = decoded_o.writes_rd && (decoded_o.rd != 0);
-        if (!legal || fetch_error_i) begin // turn off effects but keep error flags
+        if (!legal || fetch_error_i) begin
             decoded_o.uop_class = UOP_INVALID;
             decoded_o.uses_rs1 = 1'b0;
             decoded_o.uses_rs2 = 1'b0;
